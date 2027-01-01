@@ -97,6 +97,40 @@ class Kavita:
         r.raise_for_status()
 
 
+    # ---- collections (only those owned by this account can be added to)
+    def collections(self) -> list:
+        r = self.session.get(f"{self.base}/api/Collection", params={"ownedOnly": "true"}, timeout=20)
+        r.raise_for_status()
+        return r.json()
+
+    def collection_series(self, collection_id: int) -> list:
+        series, page = [], 1
+        while True:
+            r = self.session.get(f"{self.base}/api/Series/series-by-collection",
+                                 params={"collectionId": collection_id, "PageNumber": page,
+                                         "PageSize": PAGE_SIZE}, timeout=60)
+            r.raise_for_status()
+            batch = r.json()
+            series.extend(batch)
+            if len(batch) < PAGE_SIZE:
+                return series
+            page += 1
+
+    def users(self) -> list:
+        r = self.session.get(f"{self.base}/api/Users", timeout=20)
+        r.raise_for_status()
+        return r.json()
+
+    def add_to_collection(self, collection_id: int, title: str, series_ids: list) -> None:
+        """Kavita answers 400 if nothing changes, so leave out books already in it."""
+        if collection_id <= 0:
+            raise ValueError("collection_id must be an existing collection")  # 0 would create one
+        r = self.session.post(f"{self.base}/api/Collection/update-for-series",
+                              json={"collectionTagId": collection_id, "collectionTagTitle": title,
+                                    "seriesIds": series_ids}, timeout=30)
+        r.raise_for_status()
+
+
 def kavita_from_env() -> Kavita:
     k = Kavita(require_env("KAVITA_URL"), require_env("KAVITA_API_KEY"))
     k.authenticate()
@@ -198,7 +232,8 @@ def model_from_env() -> str:
 # --------------------------------------------------------------------------- #
 # Scan (DB-backed)
 # --------------------------------------------------------------------------- #
-def scan_once(kav, client, model, limit=0, reclassify=False, log=print) -> dict:
+def scan_once(kav, client, model, limit=0, reclassify=False, log=print, books=None) -> dict:
+    """books: optional list, filled with every series seen (for collection suggestions)."""
     title_to_value, value_to_title = kav.age_rating_enum()
     allowed = [value_to_title[v] for v in sorted(value_to_title) if v >= 1]
     series = kav.all_series()
@@ -217,6 +252,8 @@ def scan_once(kav, client, model, limit=0, reclassify=False, log=print) -> dict:
         base = {"series_id": s["id"], "name": s["name"], "authors": authors,
                 "summary": summary, "genres": genres, "content_hash": h,
                 "kavita_current": current}
+        if books is not None:
+            books.append(base)
 
         if current and current != 0:
             base["committed_rating"] = value_to_title.get(current, str(current))

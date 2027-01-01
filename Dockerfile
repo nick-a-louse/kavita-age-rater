@@ -12,7 +12,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY age_rater.py db.py app.py ./
+COPY age_rater.py book_collections.py db.py app.py ./
 COPY templates ./templates
 COPY static ./static
 

@@ -8,6 +8,16 @@ status:
   pending   - classified, awaiting review/commit (Kavita still Unknown)
   committed - written to Kavita (locked)
   skipped   - user chose to leave it unrated
+
+Collections are tracked separately, so a rated book can still have collections to review.
+collection_review has one row per book that has been looked at (it's never asked about
+again): pending while there are choices to commit, otherwise done.
+collection_pick.state:
+  suggested - will be added on commit (Claude's suggestion or the user's choice)
+  removed   - the user took it off
+  added     - in Kavita
+  blocked   - not added, because it would hide the collection from a restricted account
+  failed    - Kavita returned an error; the next commit tries again
 """
 import json
 import os
@@ -37,6 +47,20 @@ CREATE TABLE IF NOT EXISTS series (
     updated_at      TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS collection_review (
+    series_id  INTEGER PRIMARY KEY,
+    status     TEXT NOT NULL,
+    reason     TEXT DEFAULT '',
+    updated_at TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS collection_pick (
+    series_id     INTEGER NOT NULL,
+    collection_id INTEGER NOT NULL,
+    title         TEXT NOT NULL,
+    state         TEXT NOT NULL,
+    note          TEXT DEFAULT '',
+    PRIMARY KEY (series_id, collection_id)
+);
 """
 
 
@@ -71,6 +95,15 @@ def get_meta(key: str, default: str = "") -> str:
     with _connect() as c:
         row = c.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return row["value"] if row else default
+
+
+def set_json(key: str, value) -> None:
+    set_meta(key, json.dumps(value))
+
+
+def get_json(key: str, default):
+    raw = get_meta(key)
+    return json.loads(raw) if raw else default
 
 
 def get(series_id: int):
@@ -151,7 +184,10 @@ def set_status(series_id: int, status: str, committed_rating: str = "") -> None:
 def list_series(status: str = "", search: str = "") -> list:
     q = "SELECT * FROM series"
     clauses, args = [], []
-    if status and status != "all":
+    if status == "collections":   # rated books with collections still to commit
+        clauses.append("status='committed' AND series_id IN "
+                       "(SELECT series_id FROM collection_review WHERE status='pending')")
+    elif status and status != "all":
         clauses.append("status=?")
         args.append(status)
     if search:
@@ -169,7 +205,90 @@ def counts() -> dict:
         rows = c.execute("SELECT status, COUNT(*) n FROM series GROUP BY status").fetchall()
         d = {r["status"]: r["n"] for r in rows}
         d["total"] = sum(d.values())
+        d["collections"] = c.execute(
+            "SELECT COUNT(*) n FROM series s JOIN collection_review r USING (series_id) "
+            "WHERE s.status='committed' AND r.status='pending'").fetchone()["n"]
         return d
+
+
+# ---- collections -------------------------------------------------------------
+_OPEN = "('suggested','blocked','failed')"
+
+
+def reviewed_ids() -> set:
+    with _connect() as c:
+        return {r["series_id"] for r in c.execute("SELECT series_id FROM collection_review")}
+
+
+def _set_review(c, series_id: int, status: str) -> None:
+    c.execute("INSERT INTO collection_review(series_id,status,updated_at) VALUES(?,?,?) "
+              "ON CONFLICT(series_id) DO UPDATE SET status=excluded.status, "
+              "updated_at=excluded.updated_at", (series_id, status, _now()))
+
+
+def save_suggestions(series_id: int, collections: list, reason: str) -> None:
+    """Record Claude's answer once. collections: [(id, title)]; empty means no good fit.
+    Choices the user made while the scan was running are kept."""
+    with _LOCK, _connect() as c:
+        for cid, title in collections:
+            c.execute("INSERT OR IGNORE INTO collection_pick(series_id,collection_id,title,state) "
+                      "VALUES(?,?,?,'suggested')", (series_id, cid, title))
+        _set_review(c, series_id, _review_status(c, series_id))
+        c.execute("UPDATE collection_review SET reason=? WHERE series_id=?", (reason, series_id))
+
+
+def _review_status(c, series_id: int) -> str:
+    row = c.execute(f"SELECT 1 FROM collection_pick WHERE series_id=? AND state IN {_OPEN}",
+                    (series_id,)).fetchone()
+    return "pending" if row else "done"
+
+
+def picks(series_id: int) -> list:
+    with _connect() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM collection_pick WHERE series_id=? ORDER BY LOWER(title)", (series_id,))]
+
+
+def set_pick(series_id: int, collection_id: int, title: str, state: str, note: str = "") -> None:
+    with _LOCK, _connect() as c:
+        c.execute("INSERT INTO collection_pick(series_id,collection_id,title,state,note) VALUES(?,?,?,?,?) "
+                  "ON CONFLICT(series_id,collection_id) DO UPDATE SET "
+                  "title=excluded.title, state=excluded.state, note=excluded.note",
+                  (series_id, collection_id, title, state, note))
+
+
+def reopen_review(series_id: int) -> None:
+    """The user edited the choices: keep the book in the review list until committed."""
+    with _LOCK, _connect() as c:
+        _set_review(c, series_id, "pending")
+
+
+def finish_review(series_id: int) -> None:
+    """After a commit: done, unless something was blocked or failed."""
+    with _LOCK, _connect() as c:
+        _set_review(c, series_id, _review_status(c, series_id))
+
+
+def drop_open_picks(series_id: int) -> None:
+    """Leave the book out of anything not yet added, and stop asking."""
+    with _LOCK, _connect() as c:
+        c.execute(f"UPDATE collection_pick SET state='removed', note='' "
+                  f"WHERE series_id=? AND state IN {_OPEN}", (series_id,))
+        _set_review(c, series_id, "done")
+
+
+def attach_collections(rows: list) -> list:
+    """Add each book's picks (except removed ones) and Claude's reason to series rows."""
+    with _connect() as c:
+        reasons = {r["series_id"]: r["reason"] for r in c.execute("SELECT * FROM collection_review")}
+        by_series = {}
+        for p in c.execute("SELECT * FROM collection_pick WHERE state<>'removed' ORDER BY LOWER(title)"):
+            by_series.setdefault(p["series_id"], []).append(
+                {"id": p["collection_id"], "title": p["title"], "state": p["state"], "note": p["note"]})
+    for r in rows:
+        r["picks"] = by_series.get(r["series_id"], [])
+        r["collections_reason"] = reasons.get(r["series_id"], "")
+    return rows
 
 
 def prune_missing(valid_ids: set) -> int:
@@ -178,7 +297,8 @@ def prune_missing(valid_ids: set) -> int:
         existing = [row["series_id"] for row in c.execute("SELECT series_id FROM series")]
         gone = [sid for sid in existing if sid not in valid_ids]
         for sid in gone:
-            c.execute("DELETE FROM series WHERE series_id=?", (sid,))
+            for table in ("series", "collection_review", "collection_pick"):
+                c.execute(f"DELETE FROM {table} WHERE series_id=?", (sid,))
         return len(gone)
 
 

@@ -2,13 +2,14 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/desktop-dark.png">
-  <img alt="The review page: each book with its proposed age rating, Claude's confidence and its reasons, ready to commit to Kavita" src="docs/screenshots/desktop-light.png">
+  <img alt="The review page: each book with its proposed age rating, suggested collections and Claude's reasons, ready to commit to Kavita" src="docs/screenshots/desktop-light.png">
 </picture>
 
 Assigns age ratings to the books in a [Kavita](https://www.kavitareader.com/)
 library using Claude, so that restricted kids' accounts — and the
 [Readest](https://readest.com/) apps that connect to them over OPDS — only ever
-see age-appropriate books.
+see age-appropriate books. It also suggests which of your Kavita collections each new
+book belongs in.
 
 It runs as a **long-running Docker container** with a **web UI**: a background
 scheduler classifies unrated books with Claude, and you review, override, and
@@ -26,7 +27,26 @@ first), and reason. From there you can:
 - **Commit** a single row, a multi-select, or **all pending** at once. You confirm
   on the page first; each commit writes the rating to Kavita, locked.
 - **Skip** books to leave them unrated.
+- Check the suggested **collections**: take one off with ×, or pick another with
+  **+ Add**. Committing a book saves its rating first, then adds it to the collections.
 - **Rescan now** to classify newly added / changed books immediately.
+
+### Collections
+
+- **Only new books are suggested.** Books already in a collection are left alone, and each
+  book is asked about once, so one you take out of a collection in Kavita stays out.
+- **Collections** in the filter bar lists books that already have a rating but still have
+  collections to review. Committing there never changes a rating. **Don't add** leaves the
+  selected books out.
+- **It only adds.** It never removes a book from a collection, and never creates, renames or
+  deletes a collection. It works with the collections owned by the account whose API key it uses.
+- **Describe your collections** in Kavita (the collection's Summary) to steer the suggestions,
+  for example "Funny books for grown-ups".
+- **Kids' collections are protected.** Kavita hides a whole collection from an age-restricted
+  account if any book in it is above that account's limit or has no rating. So a book that
+  would hide a collection from someone who can see it now isn't added, unless you choose
+  **Add anyway**. If a change made in Kavita hides one, the page says which book did it after
+  the next scan.
 
 ## On a phone
 
@@ -100,6 +120,8 @@ Settings are environment variables in `.env` (see [.env.example](.env.example)):
 | `KAVITA_API_KEY` | | The token from your Kavita OPDS URL (Settings → Account) |
 | `ANTHROPIC_API_KEY` | | From [console.anthropic.com](https://console.anthropic.com) |
 | `AGE_RATER_MODEL` | built-in default | Override the Claude model |
+| `COLLECTIONS` | `true` | Suggest collections for new books |
+| `COLLECTIONS_MODEL` | same as the ratings | Use a different Claude model for collections |
 | `AUTO_SCAN` | `true` | Classify unrated books automatically |
 | `INTERVAL_HOURS` | `24` | Hours between automatic scans |
 | `PUID`, `PGID` | `1003`, `1006` | User and group the container runs as (same as my other containers). `/opt/appdata/kavita-age-rater` must belong to them |
@@ -121,7 +143,9 @@ Ratings only restrict kids if their Kavita account enforces them:
   Docker healthcheck uses it, so `docker compose ps` shows `healthy` or `unhealthy`.
 - `GET /metrics` (Prometheus format, scraped by VictoriaMetrics): `age_rater_build_info`,
   `age_rater_last_scan_timestamp_seconds` (alert when it's old), `age_rater_last_scan_ok`,
-  `age_rater_scan_running` and `age_rater_books{status=...}`. It makes no calls to Kavita
+  `age_rater_scan_running`, `age_rater_books{status=...}`, `age_rater_collections_pending`,
+  `age_rater_collections_last_ok` and `age_rater_collections_hidden` (collections that have
+  become hidden from a kids' account). It makes no calls to Kavita
   or Claude, so scrapes are cheap.
 
 ## Development
@@ -131,6 +155,7 @@ python -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
 python -m pytest
 python app.py          # needs KAVITA_URL, KAVITA_API_KEY and ANTHROPIC_API_KEY in .env
+python scripts/demo.py # made-up books, no Kavita or Claude needed: http://localhost:8000
 ```
 
 The logo is `static/icon.svg`; it's also the favicon. After changing it, regenerate the
@@ -146,12 +171,13 @@ docs/screenshots/             the pictures in this README (light and dark, deskt
 Dockerfile, docker-compose.yml
 app.py           Flask web app, /healthz, /metrics and the background scheduler
 age_rater.py     Kavita API client, Claude classifier, scan/commit logic
+book_collections.py   collection suggestions and the kids' visibility checks
 db.py            SQLite store
 templates/       index.html, the review page
 static/          gomez-ui.css and gomez-ui.js (shared look, copied unchanged), app.css,
                  app.js, fonts, icon.svg and the generated icons
-scripts/         make_icons.py
-tests/           pytest smoke tests
+scripts/         make_icons.py, demo.py (made-up data)
+tests/           pytest tests
 ```
 
 ## How this was built
