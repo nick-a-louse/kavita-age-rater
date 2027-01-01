@@ -63,13 +63,22 @@ class FakeKavita:
         self.cols[cid]["ids"] += ids
         self.log.append(("collection", cid, ids))
 
+    def create_collection(self, title, summary, ids):
+        if self.fail_collections:
+            raise RuntimeError("500 Server Error")
+        cid = max(self.cols, default=0) + 1
+        self.cols[cid] = {"id": cid, "title": title, "summary": summary, "promoted": True, "ids": list(ids)}
+        self.log.append(("create", title, ids))
+        return {"id": cid, "warning": ""}
+
 
 class FakeClaude:
-    """Answers the two kinds of request from fixed tables."""
+    """Answers the three kinds of request from fixed tables."""
 
-    def __init__(self, ratings, collections):
-        # ratings: {id: (rating, confidence, reason)}; collections: {id: ([collection ids], reason)}
-        self.ratings, self.collections, self.requests = ratings, collections, []
+    def __init__(self, ratings, collections, new=()):
+        # ratings: {id: (rating, confidence, reason)}; collections: {id: ([collection ids], reason)};
+        # new: [(name, description, [book ids])]
+        self.ratings, self.collections, self.new, self.requests = ratings, collections, list(new), []
         self.messages = SimpleNamespace(create=self._create)
 
     def _create(self, **kw):
@@ -80,6 +89,8 @@ class FakeClaude:
         if "ratings" in props:
             out = {"ratings": [{"series_id": i, "rating": r[0], "confidence": r[1], "reasoning": r[2]}
                                for i in ids if (r := self.ratings.get(i))]}
+        elif "collections" in props:
+            out = {"collections": [{"name": n, "description": d, "series_ids": b} for n, d, b in self.new]}
         else:
             out = {"books": [{"series_id": i, "collection_ids": c[0], "reasoning": c[1]}
                              for i in ids if (c := self.collections.get(i))]}
@@ -108,6 +119,9 @@ def demo():
             15: ("Starling Station", "K. Ito", 8),
             20: ("The Reluctant Beekeeper", "P. Quill", 10),
             21: ("Comet Season", "K. Ito", 8),
+            22: ("One Pan, Forty Suppers", "R. Adeyemi", 3),
+            23: ("The Patient Loaf", "G. Marsh", 3),
+            24: ("Pickles and Other Arguments", "R. Adeyemi", 3),
         },
         collections={
             1: ("Kids Books", "Books written for children", [10, 11]),
@@ -137,7 +151,11 @@ def demo():
             7: ([1], "A picture book."),
             20: ([2], "A comic novel by the author of The Accidental Landlord."),
             21: ([4], "Space adventure by the author of Starling Station."),
-        })
+            22: ([], "A cookbook; there's no cooking collection."),
+            23: ([], "A baking book; there's no cooking collection."),
+            24: ([], "A book about preserving food; there's no cooking collection."),
+        },
+        new=[("Food & Cooking", "Cookbooks, and books about making and preserving food.", [22, 23, 24])])
     return kavita, claude
 
 

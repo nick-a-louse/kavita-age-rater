@@ -1,7 +1,9 @@
 """Collection suggestions: which Kavita collections does each new book belong in?
 
 Suggestions are stored in SQLite (db.py), reviewed in the web UI and written to
-Kavita only on commit. This module only ever adds books to collections that exist.
+Kavita only on commit. When several books are in no collection, it also suggests new
+collections for them, created only when the user says so. Nothing is ever taken out of
+a collection, renamed or deleted.
 
 Kavita hides a whole collection from an age-restricted account if any book in it is
 above the account's limit or unrated. So before adding a book, this checks whether
@@ -14,6 +16,9 @@ import db
 
 BATCH_SIZE = 15
 EXAMPLES = 8          # member titles shown to Claude for each collection
+NEW_MIN = 3           # books needed before suggesting a new collection
+NEW_MAX_BOOKS = 200   # most books sent in one "new collections" request
+TITLE_MAX = 60
 UNRATED_MAX = 1       # Unknown (0) and Rating Pending (1) don't count as a rating
 
 
@@ -172,7 +177,160 @@ def scan(kav, client, model: str, books: list, value_to_title: dict, log=print) 
 
     hidden = check_visibility(collections, {b["series_id"]: b["kavita_current"] for b in books},
                               restricted_accounts(kav.users()), value_to_title)
-    return {"suggested": suggested, "hidden": len(hidden)}
+    proposals = propose_new(client, model, collections, books, log)
+    return {"suggested": suggested, "hidden": len(hidden), "new_collections": len(proposals)}
+
+
+# --------------------------------------------------------------------------- #
+# New collections, for books that are in none
+# --------------------------------------------------------------------------- #
+NEW_SYSTEM = f"""You organise a family's ebook library into collections.
+
+You will receive the names of the existing collections and a list of books that are in \
+none of them. Suggest new collections, but only where at least {NEW_MIN} of these books \
+clearly belong together and a reader would look for them as a group.
+
+- Suggest nothing (an empty list) when there is no clear group. That is a good answer.
+- A theme must be specific enough to be useful: "Food & Cooking", not "Non-fiction" or \
+"Miscellaneous".
+- Don't repeat an existing collection, or one the user has turned down, under another name.
+- Put a book in one new collection at most, and only if it truly fits.
+- `name` is short, in the style of the existing names. `description` is one or two plain \
+sentences saying what belongs in it, used later to sort new books.
+
+Return your answer using the provided JSON schema."""
+
+NEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "collections": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "description": {"type": "string"},
+                    "series_ids": {"type": "array", "items": {"type": "integer"}},
+                },
+                "required": ["name", "description", "series_ids"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["collections"],
+    "additionalProperties": False,
+}
+
+
+def clean_title(title: str) -> str:
+    return " ".join(str(title).split())
+
+
+def _same(a: str, b: str) -> bool:
+    return clean_title(a).casefold() == clean_title(b).casefold()
+
+
+def _still_wanted(proposals: list, loose: dict, titles: list) -> list:
+    """Keep books that are still in no collection, and proposals that still have enough of
+    them, aren't a collection already and haven't been turned down."""
+    dismissed = db.get_json("collections_dismissed", [])
+    out = []
+    for p in proposals:
+        ids = [i for i in dict.fromkeys(p["series_ids"]) if i in loose]
+        if len(ids) < NEW_MIN or not p["title"] or any(_same(p["title"], t) for t in titles):
+            continue
+        if any(_same(p["title"], d["title"]) or set(ids) <= set(d["series_ids"]) for d in dismissed):
+            continue
+        if any(_same(p["title"], o["title"]) for o in out):
+            continue
+        out.append({**p, "series_ids": ids})
+    return out
+
+
+def propose_new(client, model: str, collections: list, books: list, log=print) -> list:
+    """Look at the rated books in no collection, all together so the groups make sense.
+    Claude is asked only when that set of books has changed."""
+    placed = {sid for c in collections for sid in c["members"]} | db.open_pick_ids()
+    loose = {b["series_id"]: b for b in books
+             if b["series_id"] not in placed and b["kavita_current"] > UNRATED_MAX}
+    titles = [c["title"] for c in collections]
+    proposals = db.get_json("collections_proposed", [])
+    key = sorted(loose)
+    if len(loose) >= NEW_MIN and key != db.get_json("collections_loose", None):
+        log(f"Looking for new collections among {len(loose)} books")
+        lines = ["Existing collections:", json.dumps(titles, ensure_ascii=False),
+                 "Turned down by the user:",
+                 json.dumps([d["title"] for d in db.get_json("collections_dismissed", [])], ensure_ascii=False),
+                 "", "Books in no collection:"]
+        for sid in key[-NEW_MAX_BOOKS:]:          # the newest, if there are very many
+            b = loose[sid]
+            lines.append(json.dumps({"series_id": sid, "title": b["name"],
+                                     "author": b["authors"] or "(unknown)", "genres": b["genres"],
+                                     "summary": b["summary"][:400]}, ensure_ascii=False))
+        resp = client.messages.create(
+            model=model, max_tokens=4000, system=NEW_SYSTEM,
+            output_config={"format": {"type": "json_schema", "schema": NEW_SCHEMA}},
+            messages=[{"role": "user", "content": "\n".join(lines)}])
+        text = next((b.text for b in resp.content if b.type == "text"), "{}")
+        proposals = [{"title": clean_title(c["name"])[:TITLE_MAX], "summary": c["description"].strip(),
+                      "series_ids": [int(i) for i in c["series_ids"]]}
+                     for c in json.loads(text)["collections"]]
+        db.set_json("collections_loose", key)
+    proposals = _still_wanted(proposals, loose, titles)
+    db.set_json("collections_proposed", proposals)
+    return proposals
+
+
+def _take_proposal(title: str) -> dict:
+    for p in db.get_json("collections_proposed", []):
+        if _same(p["title"], title):
+            return p
+    raise LookupError("that suggestion is no longer there; reload the page")
+
+
+def _drop_proposal(title: str) -> None:
+    db.set_json("collections_proposed", [p for p in db.get_json("collections_proposed", [])
+                                         if not _same(p["title"], title)])
+
+
+def dismiss_proposal(title: str) -> None:
+    p = _take_proposal(title)
+    db.set_json("collections_dismissed", db.get_json("collections_dismissed", [])
+                + [{"title": p["title"], "series_ids": p["series_ids"]}])
+    _drop_proposal(title)
+
+
+def create_proposal(kav, suggested: str, title: str, summary: str, series_ids: list) -> dict:
+    """Create a suggested collection, with the user's name, description and choice of books."""
+    p = _take_proposal(suggested)
+    title = clean_title(title)
+    ids = [i for i in p["series_ids"] if i in set(series_ids)]
+    if not title:
+        raise ValueError("give the collection a name")
+    if len(title) > TITLE_MAX:
+        raise ValueError(f"the name can be up to {TITLE_MAX} characters")
+    if not ids:
+        raise ValueError("choose at least one book")
+    if any(_same(title, c["title"]) for c in kav.collections()):
+        raise ValueError(f"there's already a collection called {title}")
+    for sid in ids:
+        if (kav.series_metadata(sid).get("ageRating") or 0) <= UNRATED_MAX:
+            raise ValueError(f"{(db.get(sid) or {}).get('name', sid)} has no age rating; rate it first")
+    made = kav.create_collection(title, summary.strip(), ids)
+    _drop_proposal(suggested)
+    for sid in ids:
+        if made["id"]:
+            db.set_pick(sid, made["id"], title, "added")
+    return {"title": title, "books": len(ids), "warning": made["warning"]}
+
+
+def proposals_for_page() -> list:
+    out = []
+    for p in db.get_json("collections_proposed", []):
+        rows = [r for r in (db.get(i) for i in p["series_ids"]) if r]
+        out.append({"title": p["title"], "summary": p["summary"], "books": [
+            {"id": r["series_id"], "name": r["name"], "rating": r["committed_rating"]} for r in rows]})
+    return out
 
 
 # --------------------------------------------------------------------------- #

@@ -220,6 +220,13 @@ def reviewed_ids() -> set:
         return {r["series_id"] for r in c.execute("SELECT series_id FROM collection_review")}
 
 
+def open_pick_ids() -> set:
+    """Books with a collection still waiting to be committed."""
+    with _connect() as c:
+        return {r["series_id"] for r in c.execute(
+            f"SELECT DISTINCT series_id FROM collection_pick WHERE state IN {_OPEN}")}
+
+
 def _set_review(c, series_id: int, status: str) -> None:
     c.execute("INSERT INTO collection_review(series_id,status,updated_at) VALUES(?,?,?) "
               "ON CONFLICT(series_id) DO UPDATE SET status=excluded.status, "

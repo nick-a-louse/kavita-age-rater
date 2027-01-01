@@ -36,7 +36,8 @@
       '<span class="c-pending">Pending <b>' + (c.pending || 0) + '</b></span>' +
       '<span class="c-committed">Committed <b>' + (c.committed || 0) + '</b></span>' +
       '<span>Skipped <b>' + (c.skipped || 0) + '</b></span>' +
-      (STATE.collections_enabled ? '<span class="c-pending">Collections to review <b>' + (c.collections || 0) + '</b></span>' : "");
+      (STATE.collections_enabled ? '<span class="c-pending">Collections to review <b>' + (c.collections || 0) + '</b></span>' +
+        ((STATE.collections_proposed || []).length ? '<span class="c-pending">New collections suggested <b>' + STATE.collections_proposed.length + "</b></span>" : "") : "");
 
     // Scan state: progress and Kavita problems go in the notice; the Updated line shows the last good scan.
     var s = STATE.scan || {};
@@ -53,6 +54,7 @@
     }
 
     renderAlerts();
+    renderProposals();
     var cv = inCollectionsView();
     document.querySelector(".review").classList.toggle("no-cols", !STATE.collections_enabled);
     document.querySelector(".review").classList.toggle("collections-view", cv);
@@ -145,6 +147,47 @@
   $("alerts").addEventListener("click", function (e) {
     var b = e.target.closest("[data-dismiss]"); if (!b) return;
     api("/api/collections/dismiss-hidden", { collection_id: +b.dataset.dismiss }).then(load);
+  });
+
+  // ---- suggested new collections (Collections view). Redrawn only when the suggestions
+  // change, so the 15-second refresh doesn't undo what's being typed.
+  var drawnProposals = "";
+  function renderProposals() {
+    var box = $("proposals"), list = STATE.collections_proposed || [];
+    box.hidden = !inCollectionsView() || !list.length;
+    var now = JSON.stringify(list);
+    if (now === drawnProposals) return;
+    drawnProposals = now;
+    box.innerHTML = list.map(function (p, i) {
+      return '<form class="panel proposal" data-suggested="' + esc(p.title) + '" aria-label="Suggested collection: ' + esc(p.title) + '">' +
+        "<h2>New collection for " + plural(p.books.length, "book") + "?</h2>" +
+        '<label for="pt' + i + '">Name</label><input type="text" id="pt' + i + '" name="title" maxlength="60" required value="' + esc(p.title) + '">' +
+        '<label for="ps' + i + '">Description</label><textarea id="ps' + i + '" name="summary" rows="2">' + esc(p.summary) + "</textarea>" +
+        "<fieldset><legend>Books to add</legend>" + p.books.map(function (b) {
+          return '<label class="pbook"><input type="checkbox" name="book" value="' + b.id + '" checked> <span>' + esc(b.name) + ' <span class="quiet">' + esc(b.rating) + "</span></span></label>";
+        }).join("") + "</fieldset>" +
+        '<div class="pacts"><button class="btn btn-small" type="submit">Create collection</button>' +
+        '<button class="btn btn-small" type="button" data-dismiss-new>Dismiss</button></div></form>';
+    }).join("");
+  }
+  $("proposals").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var f = e.target, btn = f.querySelector("[type=submit]");
+    var ids = Array.prototype.map.call(f.querySelectorAll("[name=book]:checked"), function (x) { return +x.value; });
+    if (!ids.length) { flash("Choose at least one book."); return; }
+    btn.disabled = true;
+    api("/api/collections/create", { suggested: f.dataset.suggested, title: f.elements.title.value, summary: f.elements.summary.value, ids: ids }).then(function (res) {
+      btn.disabled = false;
+      if (!res.ok) { flash("Couldn't create it: " + res.error + "."); return; }
+      flash(res.warning ? res.title + " was " + res.warning + ". Finish it in Kavita." : "Created " + res.title + " with " + plural(res.books, "book"));
+      return load();
+    }).catch(function () { btn.disabled = false; flash("Couldn't create it. Is the app still running?"); });
+  });
+  $("proposals").addEventListener("click", function (e) {
+    if (!e.target.closest("[data-dismiss-new]")) return;
+    api("/api/collections/dismiss-new", { suggested: e.target.closest("form").dataset.suggested }).then(function () {
+      flash("Dismissed. It won't be suggested again."); return load();
+    });
   });
 
   function selectedIds() { return Array.prototype.map.call(document.querySelectorAll(".sel:checked"), function (x) { return +x.dataset.id; }); }

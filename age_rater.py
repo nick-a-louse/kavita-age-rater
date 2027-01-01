@@ -130,6 +130,27 @@ class Kavita:
                                     "seriesIds": series_ids}, timeout=30)
         r.raise_for_status()
 
+    def create_collection(self, title: str, summary: str, series_ids: list) -> dict:
+        """Create a collection, then describe and promote it. Kavita allows two collections
+        with the same name here, so check first. Returns {"id", "warning"}."""
+        before = {c["id"] for c in self.collections()}
+        r = self.session.post(f"{self.base}/api/Collection/update-for-series",
+                              json={"collectionTagId": 0, "collectionTagTitle": title,
+                                    "seriesIds": series_ids}, timeout=30)
+        r.raise_for_status()
+        # The collection exists from here on, so a problem is a warning, not a failure:
+        # reporting a failure would invite a second attempt and a duplicate.
+        new_id = None
+        try:
+            new = next(c for c in self.collections() if c["id"] not in before and c["title"] == title)
+            new_id = new["id"]
+            r = self.session.post(f"{self.base}/api/Collection/update",
+                                  json={**new, "summary": summary, "promoted": True}, timeout=30)
+            r.raise_for_status()
+        except Exception as e:  # noqa: BLE001
+            return {"id": new_id, "warning": f"created, but not described or promoted: {e or type(e).__name__}"}
+        return {"id": new_id, "warning": ""}
+
 
 def kavita_from_env() -> Kavita:
     k = Kavita(require_env("KAVITA_URL"), require_env("KAVITA_API_KEY"))
