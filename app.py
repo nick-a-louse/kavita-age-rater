@@ -28,7 +28,7 @@ INTERVAL_HOURS = float(os.environ.get("INTERVAL_HOURS", "24"))
 AUTO_SCAN = os.environ.get("AUTO_SCAN", "true").lower() not in ("0", "false", "no")
 
 # Release number. The image build adds its git commit (APP_VERSION, e.g. "sha-25556b1...").
-RELEASE = "1.2.0"
+RELEASE = "1.3.0"
 _build = os.environ.get("APP_VERSION", "").strip()
 if _build.startswith("sha-"):
     _build = _build[:11]
@@ -39,6 +39,7 @@ app = Flask(__name__)
 
 # ---- scan state / scheduler -------------------------------------------------
 _scan_lock = threading.Lock()
+_create_lock = threading.Lock()
 _scan_state = {"running": False, "last_run": None, "last_result": None,
                "last_error": None, "progress": ""}
 
@@ -163,6 +164,7 @@ def api_state():
             status=request.args.get("status", ""), search=request.args.get("search", ""))),
         "collections_enabled": use_collections,
         "collections": collections,
+        "collections_proposed": book_collections.proposals_for_page() if use_collections else [],
         "collections_error": db.get_meta("collections_error") if use_collections else "",
         "collections_hidden": db.get_json("collections_hidden", []) if use_collections else [],
         "scan": _scan_state,
@@ -211,6 +213,9 @@ def metrics():
             "# HELP age_rater_collections_pending Rated books with collections to review.",
             "# TYPE age_rater_collections_pending gauge",
             f"age_rater_collections_pending {c.get('collections', 0)}",
+            "# HELP age_rater_collections_proposed New collections suggested and not yet decided on.",
+            "# TYPE age_rater_collections_proposed gauge",
+            f"age_rater_collections_proposed {len(db.get_json('collections_proposed', []))}",
             "# HELP age_rater_collections_last_ok 1 if the last collections step finished without error.",
             "# TYPE age_rater_collections_last_ok gauge",
             f"age_rater_collections_last_ok {0 if db.get_meta('collections_error') else 1}",
@@ -289,6 +294,32 @@ def api_collections_commit():
 @app.post("/api/collections/dismiss-hidden")
 def api_collections_dismiss_hidden():
     book_collections.dismiss_alert(int(request.get_json(force=True)["collection_id"]))
+    return jsonify(ok=True)
+
+
+@app.post("/api/collections/create")
+def api_collections_create():
+    """Create a suggested collection in Kavita. "suggested" is the name as suggested,
+    "title" the name to use."""
+    data = request.get_json(force=True)
+    with _create_lock:      # a double click must not create it twice
+        try:
+            made = book_collections.create_proposal(
+                core.kavita_from_env(), str(data["suggested"]), str(data.get("title", "")),
+                str(data.get("summary", "")), [int(i) for i in data.get("ids", [])])
+        except (ValueError, LookupError) as e:
+            return jsonify(ok=False, error=str(e)), 400
+        except Exception as e:  # noqa: BLE001
+            return jsonify(ok=False, error=f"Kavita: {e}"), 502
+    return jsonify(ok=True, **made)
+
+
+@app.post("/api/collections/dismiss-new")
+def api_collections_dismiss_new():
+    try:
+        book_collections.dismiss_proposal(str(request.get_json(force=True)["suggested"]))
+    except LookupError:
+        pass                # already gone: nothing to do
     return jsonify(ok=True)
 
 

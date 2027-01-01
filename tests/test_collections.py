@@ -319,3 +319,161 @@ def test_add_to_collection_request(w):
                      {"collectionTagId": 4, "collectionTagTitle": "Comedy", "seriesIds": [7]})]
     with pytest.raises(ValueError):
         k.add_to_collection(0, "Comedy", [7])             # 0 would create a new collection
+
+
+# ---- new collections
+LOOSE = [21, 22, 23]
+COOKING = ("Cooking", "Cookbooks.", LOOSE)
+
+
+@pytest.fixture()
+def n(w):
+    """A library with three rated cookbooks in no collection."""
+    for i in LOOSE:
+        w.kav.books[i] = {"name": f"Cookbook {i}", "author": "F", "rating": 3}
+        w.claude.collections[i] = ([], "no fit")
+    w.claude.new = [COOKING]
+    return w
+
+
+def proposed(w):
+    return {p["title"]: [b["id"] for b in p["books"]] for p in w.state()[0]["collections_proposed"]}
+
+
+def new_requests(w):
+    return [r for r in w.claude.requests
+            if "collections" in r["output_config"]["format"]["schema"]["properties"]]
+
+
+def create(w, suggested="Cooking", **kw):
+    return w.client.post("/api/collections/create",
+                         json={"suggested": suggested, "title": suggested, "summary": "Cookbooks.", "ids": LOOSE, **kw})
+
+
+def test_new_collection_is_suggested_not_created(n):
+    n.scan()
+    assert proposed(n) == {"Cooking": LOOSE} and n.kav.log == []
+    assert "age_rater_collections_proposed 1" in n.client.get("/metrics").get_data(as_text=True)
+    asked = new_requests(n)[0]["messages"][0]["content"]
+    assert '"series_id": 3,' not in asked                 # has a suggestion waiting
+    assert '"series_id": 1,' not in asked and '"series_id": 10,' not in asked   # unrated; already placed
+
+
+def test_claude_is_asked_again_only_when_the_loose_books_change(n):
+    n.scan()
+    n.scan()
+    assert len(new_requests(n)) == 1 and proposed(n) == {"Cooking": LOOSE}
+    n.kav.books[24] = {"name": "Cookbook 24", "author": "F", "rating": 3}
+    n.claude.collections[24] = ([], "no fit")
+    n.scan()
+    assert len(new_requests(n)) == 2
+
+
+def test_create_uses_the_users_name_description_and_books(n):
+    n.scan()
+    r = create(n, title="  Food   & Drink ", summary=" Recipes. ", ids=[21, 23, 999]).get_json()
+    assert r == {"ok": True, "title": "Food & Drink", "books": 2, "warning": ""}
+    made = list(n.kav.cols.values())[-1]
+    assert (made["title"], made["summary"], made["ids"], made["promoted"]) == ("Food & Drink", "Recipes.", [21, 23], True)
+    assert proposed(n) == {} and n.picks(21) == {made["id"]: "added"} and n.picks(22) == {}
+
+
+def test_creating_twice_makes_one(n):
+    n.scan()
+    assert create(n).status_code == 200 and create(n).status_code == 400
+    assert [x[0] for x in n.kav.log] == ["create"]
+
+
+@pytest.mark.parametrize("change,error", [
+    ({"title": "kids  BOOKS"}, "already a collection"), ({"title": "  "}, "name"), ({"title": "x" * 61}, "60"),
+    ({"ids": []}, "at least one"), ({"ids": [10]}, "at least one")])
+def test_create_refuses(n, change, error):
+    n.scan()
+    r = create(n, **change)
+    assert r.status_code == 400 and error in r.get_json()["error"]
+    assert n.kav.log == [] and proposed(n) == {"Cooking": LOOSE}
+
+
+def test_create_refuses_a_book_that_lost_its_rating(n):
+    n.scan()
+    n.kav.books[22]["rating"] = 0
+    assert "Cookbook 22 has no age rating" in create(n).get_json()["error"] and n.kav.log == []
+
+
+def test_failed_create_can_be_retried(n):
+    n.scan()
+    n.kav.fail_collections = True
+    assert create(n).status_code == 502 and proposed(n) == {"Cooking": LOOSE}
+    n.kav.fail_collections = False
+    assert create(n).status_code == 200
+
+
+def test_dismissed_is_not_suggested_again(n):
+    n.scan()
+    n.post("/api/collections/dismiss-new", suggested="Cooking")
+    assert proposed(n) == {}
+    n.kav.books[24] = {"name": "Cookbook 24", "author": "F", "rating": 3}
+    n.claude.collections[24] = ([], "no fit")
+    n.claude.new = [("COOKING", "x", LOOSE + [24]), ("Recipes", "same books, new name", LOOSE)]
+    n.scan()
+    assert proposed(n) == {} and '["Cooking"]' in new_requests(n)[-1]["messages"][0]["content"]
+
+
+def test_poor_suggestions_are_ignored(n):
+    n.claude.new = [("Too Few", "x", [21, 22]), ("Padded", "x", [21, 21, 22, 999]), ("comedy", "x", LOOSE),
+                    ("", "x", LOOSE), COOKING, ("cooking", "twice", LOOSE)]
+    n.scan()
+    assert proposed(n) == {"Cooking": LOOSE}
+
+
+def test_suggestion_goes_when_its_books_find_a_home(n):
+    n.scan()
+    n.kav.cols[COMEDY]["ids"].append(21)
+    n.scan()
+    assert proposed(n) == {}
+
+
+def test_too_few_loose_books_means_no_request(n):
+    del n.kav.books[21]
+    n.scan()
+    assert new_requests(n) == [] and proposed(n) == {}
+
+
+def test_failed_request_is_tried_again_next_scan(n):
+    n.claude.new = [("broken",)]
+    n.scan()
+    assert n.state()[0]["collections_error"] and n.picks(3) == {KIDS: "suggested"}
+    n.claude.new = [COOKING]
+    n.scan()
+    assert proposed(n) == {"Cooking": LOOSE} and n.state()[0]["collections_error"] == ""
+
+
+@pytest.mark.parametrize("update_fails", [False, True])
+def test_create_collection_requests(w, update_fails):
+    sent, old = [], {"id": 1, "title": "Comedy", "promoted": False}
+    made = {"id": 9, "title": "Cooking", "promoted": False, "coverImageLocked": False}
+
+    class Reply:
+        def __init__(self, data=None, bad=False):
+            self.data, self.bad = data, bad
+
+        def json(self):
+            return self.data
+
+        def raise_for_status(self):
+            if self.bad:
+                raise RuntimeError("500")
+
+    class Session:
+        def get(self, url, params, timeout):
+            return Reply([old, made] if sent else [old])
+
+        def post(self, url, json, timeout):
+            sent.append((url.rsplit("/", 1)[1], json))
+            return Reply(bad=update_fails and url.endswith("/update"))
+    k = w.core.Kavita("http://your-server", "key")
+    k.session = Session()
+    r = k.create_collection("Cooking", "Cookbooks.", [7])
+    assert sent == [("update-for-series", {"collectionTagId": 0, "collectionTagTitle": "Cooking", "seriesIds": [7]}),
+                    ("update", {**made, "summary": "Cookbooks.", "promoted": True})]
+    assert r["id"] == 9 and bool(r["warning"]) == update_fails

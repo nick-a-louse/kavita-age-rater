@@ -69,6 +69,18 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .link { font: inherit; color: inherit; background: none; border: 0; padding: 0; min-height: 24px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .no-cols .cols, .no-cols col.c-cols { display: none; }
 .collections-view .cf, .collections-view col.c-conf { display: none; }
+/* a suggested new collection */
+.proposal { margin-bottom: 14px; display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: 10px 12px; align-items: start; }
+.proposal h2 { grid-column: 1 / -1; font-size: 17px; }
+.proposal > label, .proposal legend { font-size: 14px; color: var(--muted); }
+.proposal > label { padding-top: 7px; }
+.proposal input[type=text], .proposal textarea { font: inherit; font-size: 15px; width: 100%; max-width: 640px; color: var(--ink);
+  background: var(--bg); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 6px 10px; min-height: 36px; resize: vertical; }
+.proposal fieldset { grid-column: 1 / -1; margin: 0; padding: 0; border: 0; display: grid; grid-template-columns: inherit; column-gap: 12px; }
+.proposal legend { padding: 0; float: left; grid-row: 1 / span 99; padding-top: 7px; }
+.proposal .pbook { grid-column: 2; display: flex; align-items: center; gap: 8px; min-height: 34px; font-size: 15px; }
+.proposal .pbook input { flex: none; }
+.proposal .pacts { grid-column: 2; display: flex; flex-wrap: wrap; gap: 8px; }
 .hidden-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 12px; }
 .hidden-alert p { flex: 1 1 260px; }
 .empty { color: var(--muted); padding: 40px 8px; text-align: center; }
@@ -102,6 +114,10 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 @media (max-width: 640px) {
   input[type=search] { min-width: 0; flex: 1 1 100%; }
   .toolbar .spacer { display: none; }
+  .proposal, .proposal fieldset { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
+  .proposal .pbook, .proposal .pacts { grid-column: 1; }
+  .proposal legend { grid-row: auto; }
+  .proposal .pacts { margin-top: 6px; }
   #statusSeg { width: 100%; }
   #statusSeg button { flex: 1 1 auto; padding-inline: 4px; }
   .toolbar.actions .btn-primary { flex: 1 1 100%; }

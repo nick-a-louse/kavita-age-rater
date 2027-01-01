@@ -38,8 +38,12 @@ first), and reason. From there you can:
 - **Collections** in the filter bar lists books that already have a rating but still have
   collections to review. Committing there never changes a rating. **Don't add** leaves the
   selected books out.
-- **It only adds.** It never removes a book from a collection, and never creates, renames or
-  deletes a collection. It works with the collections owned by the account whose API key it uses.
+- **New collections** are suggested when at least three rated books are in no collection and
+  clearly belong together. The suggestion appears in the Collections view: change the name,
+  description or books, then **Create collection**, or **Dismiss** it for good. New collections
+  are promoted, so every account can see them, within its age limit.
+- **Nothing is undone.** It never removes a book from a collection, and never renames or
+  deletes one. It works with the collections owned by the account whose API key it uses.
 - **Describe your collections** in Kavita (the collection's Summary) to steer the suggestions,
   for example "Funny books for grown-ups".
 - **Kids' collections are protected.** Kavita hides a whole collection from an age-restricted
@@ -144,6 +148,7 @@ Ratings only restrict kids if their Kavita account enforces them:
 - `GET /metrics` (Prometheus format, scraped by VictoriaMetrics): `age_rater_build_info`,
   `age_rater_last_scan_timestamp_seconds` (alert when it's old), `age_rater_last_scan_ok`,
   `age_rater_scan_running`, `age_rater_books{status=...}`, `age_rater_collections_pending`,
+  `age_rater_collections_proposed` (new collections suggested),
   `age_rater_collections_last_ok` and `age_rater_collections_hidden` (collections that have
   become hidden from a kids' account). It makes no calls to Kavita
   or Claude, so scrapes are cheap.
@@ -171,7 +176,7 @@ docs/screenshots/             the pictures in this README (light and dark, deskt
 Dockerfile, docker-compose.yml
 app.py           Flask web app, /healthz, /metrics and the background scheduler
 age_rater.py     Kavita API client, Claude classifier, scan/commit logic
-book_collections.py   collection suggestions and the kids' visibility checks
+book_collections.py   collection suggestions, new collections and the kids' visibility checks
 db.py            SQLite store
 templates/       index.html, the review page
 static/          gomez-ui.css and gomez-ui.js (shared look, copied unchanged), app.css,
