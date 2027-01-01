@@ -41,10 +41,9 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .review th, .review td { vertical-align: top; }
 .review col.c-sel { width: 36px; }
 .review col.c-book { width: 21%; }
-.review col.c-prop { width: 8rem; }
 .review col.c-conf { width: 6rem; }
 .review col.c-apply { width: 10.5rem; }
-.review col.c-status { width: 6.5rem; }
+.review col.c-cols { width: 14.5rem; }
 .review col.c-act { width: 6rem; }
 .review tbody tr:hover { background: var(--row-hover); }
 .review td.book b { font-weight: 600; }
@@ -56,6 +55,22 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .badge { display: inline-block; font-size: 12px; font-weight: 600; line-height: 1; padding: 4px 8px 3px;
   border-radius: 20px; border: 1px solid currentColor; text-transform: capitalize; }
 .b-pending { color: var(--warn); } .b-committed { color: var(--good); } .b-skipped { color: var(--faint); }
+.review td.book .badge { margin-top: 6px; }
+
+/* collections: one chip per collection, then a list to add another */
+.chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; margin: 0 6px 6px 0; padding: 0 2px 0 10px;
+  min-height: 34px; font-size: 14px; line-height: 1.2; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); }
+.chip button { font: inherit; font-size: 18px; line-height: 1; color: var(--muted); background: none; border: 0; width: 30px; height: 32px; flex: none; cursor: pointer; }
+.chip button:hover { color: var(--ink); }
+.chip.done { padding-right: 10px; color: var(--good); border-color: currentColor; background: none; }
+.chip.problem { border-color: var(--bad); }
+.review small.sub.bad { color: var(--bad); margin: -2px 0 8px; }
+.review select.add { width: 5.25rem; min-height: 34px; padding: 4px 6px; color: var(--muted); }
+.link { font: inherit; color: inherit; background: none; border: 0; padding: 0; min-height: 24px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.no-cols .cols, .no-cols col.c-cols { display: none; }
+.collections-view .cf, .collections-view col.c-conf { display: none; }
+.hidden-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 12px; }
+.hidden-alert p { flex: 1 1 260px; }
 .empty { color: var(--muted); padding: 40px 8px; text-align: center; }
 
 /* Wide screens: no horizontal scroller, so the header row stays stuck to the top
@@ -69,24 +84,25 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .flash.show { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .flash { transition: none; } }
 
-/* Phones: each book becomes a card (name and confidence, rating to apply, status
-   and commit, then the reason). */
+/* Phones: each book becomes a card (name and confidence, rating to apply,
+   collections, the reason, then commit). */
 @media (max-width: 760px) {
   .review { min-width: 0; }
   .review thead, .review colgroup { display: none; }
   .review, .review tbody { display: block; }
   .review tr { display: grid; grid-template-columns: 28px 1fr auto; column-gap: 10px; row-gap: 8px;
-    grid-template-areas: "pick book cf" ". prop prop" ". apply apply" ". st act" ". why why";
+    grid-template-areas: "pick book cf" ". apply apply" ". cols cols" ". why why" ". act act";
     padding: 12px 0; border-bottom: 1px solid var(--line); }
   .review td { display: block; padding: 0; border: 0; }
   .review td.pick { grid-area: pick; } .review td.book { grid-area: book; } .review td.cf { grid-area: cf; }
-  .review td.prop { grid-area: prop; font-size: 14px; }
-  .review td.prop::before { content: attr(data-label) ": "; color: var(--muted); }
-  .review td.apply { grid-area: apply; } .review td.st { grid-area: st; align-self: center; }
+  .review td.apply { grid-area: apply; } .review td.cols { grid-area: cols; }
+  .review.no-cols td.cols, .review.collections-view td.cf { display: none; }
   .review td.act { grid-area: act; } .review td.why { grid-area: why; }
 }
 @media (max-width: 640px) {
   input[type=search] { min-width: 0; flex: 1 1 100%; }
   .toolbar .spacer { display: none; }
+  #statusSeg { width: 100%; }
+  #statusSeg button { flex: 1 1 auto; padding-inline: 4px; }
   .toolbar.actions .btn-primary { flex: 1 1 100%; }
 }

@@ -40,6 +40,7 @@
     </div>
   </div>
   <div class="wrap"><p class="notice" id="notice" role="status" aria-live="polite" hidden></p></div>
+  <div class="wrap" id="alerts"></div>
 </header>
 
 <main class="wrap">
@@ -51,9 +52,10 @@
       <button type="button" role="radio" data-status="committed" aria-checked="false">Committed</button>
       <button type="button" role="radio" data-status="skipped" aria-checked="false">Skipped</button>
       <button type="button" role="radio" data-status="all" aria-checked="false">All</button>
+      <button type="button" role="radio" data-status="collections" aria-checked="false" id="segCollections" title="Rated books with collections to review">Collections</button>
     </div>
     <input type="search" id="search" placeholder="Search title or author" aria-label="Search title or author">
-    <label class="conf-filter" for="conf">Min confidence <input type="range" id="conf" min="0" max="1" step="0.05" value="0"> <output id="confVal" for="conf">0.00</output></label>
+    <label class="conf-filter" id="confFilter" for="conf">Min confidence <input type="range" id="conf" min="0" max="1" step="0.05" value="0"> <output id="confVal" for="conf">0.00</output></label>
   </div>
   <div class="toolbar actions">
     <label class="sel-all"><input type="checkbox" id="selAll"> Select shown</label>
@@ -72,10 +74,10 @@
 
   <div class="table-wrap">
     <table class="review">
-      <colgroup><col class="c-sel"><col class="c-book"><col class="c-prop"><col class="c-conf"><col class="c-apply"><col class="c-status"><col class="c-why"><col class="c-act"></colgroup>
+      <colgroup><col class="c-sel"><col class="c-book"><col class="c-conf"><col class="c-apply"><col class="c-cols"><col class="c-why"><col class="c-act"></colgroup>
       <thead><tr>
-        <th><span hidden>Select</span></th><th>Book</th><th>Proposed</th><th class="num">Confidence</th>
-        <th>Rating to apply</th><th>Status</th><th>Why</th><th><span hidden>Action</span></th>
+        <th><span hidden>Select</span></th><th>Book</th><th class="num cf">Confidence</th>
+        <th id="thRating">Rating to apply</th><th class="cols">Collections</th><th>Why</th><th><span hidden>Action</span></th>
       </tr></thead>
       <tbody id="rows"></tbody>
     </table>
@@ -86,7 +88,7 @@
 <footer class="g-footer">
   <div class="wrap">
     <span>Kavita Age-Rater · v{{ version }}</span>
-    <span>Ratings proposed by Claude, written to Kavita only when you commit them.</span>
+    <span>Suggestions by Claude, written to Kavita only when you commit them.</span>
   </div>
 </footer>
 

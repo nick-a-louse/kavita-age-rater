@@ -16,6 +16,7 @@ from flask import Flask, Response, jsonify, render_template, request
 from waitress import serve
 
 import age_rater as core
+import book_collections
 import db
 
 HERE = Path(__file__).resolve().parent
@@ -27,7 +28,7 @@ INTERVAL_HOURS = float(os.environ.get("INTERVAL_HOURS", "24"))
 AUTO_SCAN = os.environ.get("AUTO_SCAN", "true").lower() not in ("0", "false", "no")
 
 # Release number. The image build adds its git commit (APP_VERSION, e.g. "sha-25556b1...").
-RELEASE = "1.1.1"
+RELEASE = "1.2.0"
 _build = os.environ.get("APP_VERSION", "").strip()
 if _build.startswith("sha-"):
     _build = _build[:11]
@@ -54,8 +55,11 @@ def _run_scan(reclassify: bool = False) -> None:
             _scan_state["progress"] = msg
             print(f"[scan] {msg}", flush=True)
 
+        books = []
         result = core.scan_once(kav, client, core.model_from_env(),
-                                reclassify=reclassify, log=log)
+                                reclassify=reclassify, log=log, books=books)
+        if book_collections.enabled():
+            _scan_collections(kav, client, books, result, log)
         _scan_state.update(last_result=result, progress="done")
         # Persisted so /metrics survives a container restart (otherwise a
         # restart would look like a stale scan and fire the alert).
@@ -69,6 +73,20 @@ def _run_scan(reclassify: bool = False) -> None:
         _scan_state.update(running=False, last_run=time.strftime("%Y-%m-%d %H:%M:%S"))
         db.set_meta("last_scan", _scan_state["last_run"] or "")
         _scan_lock.release()
+
+
+def _scan_collections(kav, client, books, result, log) -> None:
+    """Runs after the ratings are saved. A failure here is shown on the page and in
+    /metrics, but doesn't make the rating scan count as failed."""
+    try:
+        _, value_to_title = kav.age_rating_enum()
+        result["collections"] = book_collections.scan(
+            kav, client, book_collections.model_from_env(core.model_from_env()),
+            books, value_to_title, log)
+        db.set_meta("collections_error", "")
+    except Exception as e:  # noqa: BLE001
+        db.set_meta("collections_error", str(e) or type(e).__name__)
+        traceback.print_exc()
 
 
 def _scheduler() -> None:
@@ -127,19 +145,26 @@ def healthz():
 
 @app.get("/api/state")
 def api_state():
-    ratings = []
+    ratings, collections = [], []
     kav_error = None
+    use_collections = book_collections.enabled()
     try:
         kav = core.kavita_from_env()
         _, value_to_title = kav.age_rating_enum()
         ratings = _rating_order(value_to_title)
+        if use_collections:
+            collections = [{"id": c["id"], "title": c["title"]} for c in kav.collections()]
     except Exception as e:  # noqa: BLE001
         kav_error = str(e)
     return jsonify({
         "counts": db.counts(),
         "ratings": ratings,
-        "series": db.list_series(status=request.args.get("status", ""),
-                                 search=request.args.get("search", "")),
+        "series": db.attach_collections(db.list_series(
+            status=request.args.get("status", ""), search=request.args.get("search", ""))),
+        "collections_enabled": use_collections,
+        "collections": collections,
+        "collections_error": db.get_meta("collections_error") if use_collections else "",
+        "collections_hidden": db.get_json("collections_hidden", []) if use_collections else [],
         "scan": _scan_state,
         "last_success_iso": _last_success()[0],
         "last_scan_ok": db.get_meta("last_scan_ok", "") != "0",
@@ -181,6 +206,18 @@ def metrics():
     ]
     for st in ("pending", "committed", "skipped"):
         out.append(f'age_rater_books{{status="{st}"}} {c.get(st, 0)}')
+    if book_collections.enabled():
+        out += [
+            "# HELP age_rater_collections_pending Rated books with collections to review.",
+            "# TYPE age_rater_collections_pending gauge",
+            f"age_rater_collections_pending {c.get('collections', 0)}",
+            "# HELP age_rater_collections_last_ok 1 if the last collections step finished without error.",
+            "# TYPE age_rater_collections_last_ok gauge",
+            f"age_rater_collections_last_ok {0 if db.get_meta('collections_error') else 1}",
+            "# HELP age_rater_collections_hidden Collections that have become hidden from a restricted account.",
+            "# TYPE age_rater_collections_hidden gauge",
+            f"age_rater_collections_hidden {len(db.get_json('collections_hidden', []))}",
+        ]
     return Response("\n".join(out) + "\n", mimetype="text/plain; version=0.0.4")
 
 
@@ -207,8 +244,66 @@ def api_unskip():
     return jsonify(ok=True, reset=len(ids))
 
 
+# ---- collections
+@app.post("/api/collections/pick")
+def api_collections_pick():
+    """Choose ({"on": true}) or take off ({"on": false}) a collection for a book."""
+    data = request.get_json(force=True)
+    sid, cid = int(data["series_id"]), int(data["collection_id"])
+    if not db.get(sid):
+        return jsonify(ok=False, error="book not found"), 404
+    state = "suggested" if data.get("on") else "removed"
+    db.set_pick(sid, cid, str(data.get("title") or cid), state)
+    db.reopen_review(sid)
+    return jsonify(ok=True)
+
+
+@app.post("/api/collections/skip")
+def api_collections_skip():
+    """Don't add these books to anything more. Leaves their age ratings alone."""
+    ids = request.get_json(force=True).get("ids", [])
+    for sid in ids:
+        db.drop_open_picks(int(sid))
+    return jsonify(ok=True, skipped=len(ids))
+
+
+@app.post("/api/collections/commit")
+def api_collections_commit():
+    """Add already-rated books to their collections. Never writes an age rating."""
+    data = request.get_json(force=True)
+    force = data.get("force_collection_id")
+    ids = ([r["series_id"] for r in db.list_series(status="collections")] if data.get("all_pending")
+           else [int(x) for x in data.get("ids", [])])
+    if force is not None and (data.get("all_pending") or len(ids) != 1):
+        return jsonify(ok=False, error="'add anyway' works on one book at a time"), 400
+    try:
+        committer = book_collections.Committer(core.kavita_from_env())
+    except Exception as e:  # noqa: BLE001
+        return jsonify(ok=False, error=f"Kavita: {e}"), 502
+    res = {"added": 0, "blocked": 0, "failed": 0, "detail": []}
+    for sid in ids:
+        _commit_collections(committer, sid, res, None if force is None else int(force))
+    return jsonify(ok=True, **res)
+
+
+@app.post("/api/collections/dismiss-hidden")
+def api_collections_dismiss_hidden():
+    book_collections.dismiss_alert(int(request.get_json(force=True)["collection_id"]))
+    return jsonify(ok=True)
+
+
+def _commit_collections(committer, series_id: int, totals: dict, force: int | None = None) -> None:
+    try:
+        for k, v in committer.commit(series_id, force).items():
+            totals[k] += v
+    except Exception as e:  # noqa: BLE001
+        totals["failed"] += 1
+        totals["detail"].append({"series_id": series_id, "ok": False, "msg": f"collections: {e}"})
+
+
 @app.post("/api/commit")
 def api_commit():
+    """Write ratings to Kavita, then add each book to its chosen collections."""
     data = request.get_json(force=True)
     try:
         kav = core.kavita_from_env()
@@ -222,6 +317,8 @@ def api_commit():
         ids = [int(x) for x in data.get("ids", [])]
 
     results = {"committed": 0, "skipped": 0, "failed": 0, "detail": []}
+    collected = {"added": 0, "blocked": 0, "failed": 0, "detail": []}
+    committer = None
     for sid in ids:
         row = db.get(sid)
         if not row:
@@ -240,7 +337,19 @@ def api_commit():
             results["failed"] += 1
             results["detail"].append({"series_id": sid, "name": row["name"],
                                       "ok": False, "msg": str(e)})
-    return jsonify(ok=True, **results)
+            continue
+        if not ok or not book_collections.enabled() or not db.picks(sid):
+            continue
+        # The rating is saved by now, so a problem here only affects the collections:
+        # the book moves to "Collections to review" with its choices intact.
+        try:
+            committer = committer or book_collections.Committer(kav)
+        except Exception as e:  # noqa: BLE001
+            collected["failed"] += 1
+            collected["detail"].append({"series_id": sid, "ok": False, "msg": f"collections: {e}"})
+            continue
+        _commit_collections(committer, sid, collected)
+    return jsonify(ok=True, **results, collections=collected)
 
 
 @app.post("/api/scan")
